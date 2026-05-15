@@ -2,7 +2,7 @@ pub(super) mod blame;
 
 use super::*;
 use ::git::{Restore, blame::BlameEntry, commit::ParsedCommitMessage, status::FileStatus};
-use buffer_diff::DiffHunkStatus;
+use buffer_diff::{BufferDiffEvent, DiffHunkStatus};
 
 pub type RenderDiffHunkControlsFn = Arc<
     dyn Fn(
@@ -177,6 +177,190 @@ impl Editor {
 
     pub fn git_blame_inline_enabled(&self) -> bool {
         self.git_blame_inline_enabled
+    }
+
+    pub fn branch_change_highlights_enabled(&self, cx: &App) -> bool {
+        self.supports_branch_change_highlights(cx)
+            && self
+                .show_branch_change_highlights
+                .unwrap_or_else(|| ProjectSettings::get_global(cx).git.branch_change_highlights)
+    }
+
+    pub fn supports_branch_change_highlights(&self, cx: &App) -> bool {
+        if !self.mode.is_full() || !ProjectSettings::get_global(cx).git.enabled.diff {
+            return false;
+        }
+
+        self.project.is_some()
+            && self
+                .buffer
+                .read(cx)
+                .all_buffers()
+                .into_iter()
+                .any(|buffer| project::File::from_dyn(buffer.read(cx).file()).is_some())
+    }
+
+    pub fn toggle_branch_change_highlights(
+        &mut self,
+        _: &ToggleBranchChangeHighlights,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let enabled = !self.branch_change_highlights_enabled(cx);
+        self.show_branch_change_highlights = Some(enabled);
+        if enabled {
+            self.refresh_branch_change_highlights(cx);
+        } else {
+            self.clear_branch_change_highlights(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn refresh_branch_change_highlights(&mut self, cx: &mut Context<Self>) {
+        if !self.branch_change_highlights_enabled(cx) {
+            self.clear_branch_change_highlights(cx);
+            return;
+        }
+
+        let Some(project) = self.project.clone() else {
+            self.clear_branch_change_highlights(cx);
+            return;
+        };
+
+        self.load_branch_change_highlights_task = Some(update_branch_change_highlights(
+            cx.entity(),
+            &project,
+            self.buffer.read(cx).all_buffers(),
+            cx,
+        ));
+    }
+
+    fn clear_branch_change_highlights(&mut self, cx: &mut Context<Self>) {
+        self.load_branch_change_highlights_task.take();
+        self.branch_change_diff_subscriptions.clear();
+        self.clear_background_highlights(HighlightKey::BranchChangeHighlights, cx);
+    }
+
+    fn set_branch_change_diffs(
+        &mut self,
+        diffs: Vec<Entity<buffer_diff::BufferDiff>>,
+        cx: &mut Context<Self>,
+    ) {
+        let mut next_diff_subscriptions = HashMap::default();
+        for diff in diffs {
+            let buffer_id = diff.read(cx).buffer_id;
+            let subscription = self
+                .branch_change_diff_subscriptions
+                .remove(&buffer_id)
+                .and_then(|state| (state.diff == diff).then_some(state._subscription))
+                .unwrap_or_else(|| cx.subscribe(&diff, Self::on_branch_change_diff_event));
+
+            next_diff_subscriptions.insert(
+                buffer_id,
+                BranchChangeDiffState {
+                    diff,
+                    _subscription: subscription,
+                },
+            );
+        }
+
+        self.branch_change_diff_subscriptions = next_diff_subscriptions;
+        self.recompute_branch_change_highlight_ranges(cx);
+    }
+
+    fn on_branch_change_diff_event(
+        &mut self,
+        _: Entity<buffer_diff::BufferDiff>,
+        event: &BufferDiffEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            BufferDiffEvent::BaseTextChanged
+            | BufferDiffEvent::DiffChanged(_)
+            | BufferDiffEvent::LanguageChanged => {
+                self.recompute_branch_change_highlight_ranges(cx);
+            }
+            BufferDiffEvent::HunksStagedOrUnstaged(_) => {}
+        }
+    }
+
+    pub(super) fn recompute_branch_change_highlight_ranges(&mut self, cx: &mut Context<Self>) {
+        if !self.branch_change_highlights_enabled(cx) {
+            self.clear_branch_change_highlights(cx);
+            return;
+        }
+
+        let snapshot = self.buffer.read(cx).snapshot(cx);
+        let mut ranges = self
+            .branch_change_diff_subscriptions
+            .values()
+            .flat_map(|state| {
+                Self::branch_change_highlight_ranges_for_diff(&state.diff, &snapshot, cx)
+            })
+            .collect::<Vec<_>>();
+
+        ranges.sort_by(|a, b| {
+            a.start
+                .cmp(&b.start, &snapshot)
+                .then_with(|| a.end.cmp(&b.end, &snapshot))
+        });
+
+        let mut merged_ranges: Vec<Range<Anchor>> = Vec::new();
+        for range in ranges {
+            if let Some(last_range) = merged_ranges.last_mut()
+                && last_range.end.cmp(&range.start, &snapshot).is_ge()
+            {
+                if last_range.end.cmp(&range.end, &snapshot).is_lt() {
+                    last_range.end = range.end;
+                }
+                continue;
+            }
+            merged_ranges.push(range);
+        }
+
+        if merged_ranges.is_empty() {
+            self.clear_background_highlights(HighlightKey::BranchChangeHighlights, cx);
+        } else {
+            self.highlight_background(
+                HighlightKey::BranchChangeHighlights,
+                &merged_ranges,
+                |_, theme| theme.colors().editor_diff_hunk_added_background,
+                cx,
+            );
+        }
+    }
+
+    fn branch_change_highlight_ranges_for_diff(
+        diff: &Entity<buffer_diff::BufferDiff>,
+        snapshot: &MultiBufferSnapshot,
+        cx: &App,
+    ) -> Vec<Range<Anchor>> {
+        let diff_snapshot = diff.read(cx).snapshot(cx);
+        let Some(buffer_snapshot) = snapshot.buffer_for_id(diff_snapshot.buffer_id()) else {
+            return Vec::new();
+        };
+
+        diff_snapshot
+            .hunks(buffer_snapshot)
+            .filter(|hunk| !hunk.status().is_deleted())
+            .filter_map(|hunk| {
+                let start_row = hunk.range.start.row;
+                let end_row = if hunk.range.end.row > start_row {
+                    hunk.range.end.row
+                } else {
+                    start_row.saturating_add(1)
+                };
+                let start = buffer_snapshot.clip_point(Point::new(start_row, 0), Bias::Left);
+                let end = buffer_snapshot.clip_point(Point::new(end_row, 0), Bias::Right);
+                if end < start {
+                    return None;
+                }
+
+                let start = buffer_snapshot.anchor_before(start);
+                let end = buffer_snapshot.anchor_after(end);
+                snapshot.buffer_anchor_range_to_anchor_range(start..end)
+            })
+            .collect()
     }
 
     pub fn blame(&self) -> Option<&Entity<GitBlame>> {
@@ -2809,6 +2993,39 @@ pub(super) fn update_uncommitted_diff_for_buffer(
         buffer.update(cx, |buffer, cx| {
             for diff in diffs.into_iter().flatten() {
                 buffer.add_diff(diff, cx);
+            }
+        });
+    })
+}
+
+pub(super) fn update_branch_change_highlights(
+    editor: Entity<Editor>,
+    project: &Entity<Project>,
+    buffers: impl IntoIterator<Item = Entity<Buffer>>,
+    cx: &mut App,
+) -> Task<()> {
+    let mut tasks = Vec::new();
+    project.update(cx, |project, cx| {
+        let git_store = project.git_store().clone();
+        for buffer in buffers {
+            if project::File::from_dyn(buffer.read(cx).file()).is_some() {
+                tasks.push(git_store.update(cx, |git_store, cx| {
+                    git_store.open_branch_change_diff(buffer.clone(), cx)
+                }))
+            }
+        }
+    });
+
+    cx.spawn(async move |cx| {
+        let diffs = future::join_all(tasks)
+            .await
+            .into_iter()
+            .filter_map(|result| result.log_err().flatten())
+            .collect::<Vec<_>>();
+
+        editor.update(cx, |editor, cx| {
+            if editor.branch_change_highlights_enabled(cx) {
+                editor.set_branch_change_diffs(diffs, cx);
             }
         });
     })

@@ -845,6 +845,8 @@ actions!(
         ToggleAutoSignatureHelp,
         /// Toggles inline git blame display.
         ToggleGitBlameInline,
+        /// Toggles branch change line highlights.
+        ToggleBranchChangeHighlights,
         /// Opens the git commit for the blame at cursor.
         OpenGitBlameCommit,
         /// Toggles the diagnostics panel.

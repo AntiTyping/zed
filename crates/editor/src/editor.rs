@@ -196,7 +196,7 @@ use project::{
         },
         session::{Session, SessionEvent},
     },
-    git_store::GitStoreEvent,
+    git_store::{GitStoreEvent, RepositoryEvent},
     lsp_store::{
         BufferSemanticTokens, CacheInlayHints, CompletionDocumentation, FormatTrigger,
         LspFormatTarget, OpenLspBufferHandle, RefreshForServer,
@@ -1050,6 +1050,7 @@ pub struct Editor {
     show_line_numbers: Option<bool>,
     use_relative_line_numbers: Option<bool>,
     show_git_diff_gutter: Option<bool>,
+    show_branch_change_highlights: Option<bool>,
     show_code_actions: Option<bool>,
     show_runnables: Option<bool>,
     show_bookmarks: Option<bool>,
@@ -1185,6 +1186,8 @@ pub struct Editor {
     addons: HashMap<TypeId, Box<dyn Addon>>,
     registered_buffers: HashMap<BufferId, OpenLspBufferHandle>,
     load_diff_task: Option<Shared<Task<()>>>,
+    load_branch_change_highlights_task: Option<Task<()>>,
+    branch_change_diff_subscriptions: HashMap<BufferId, BranchChangeDiffState>,
     /// Whether we are temporarily displaying a diff other than git's
     temporary_diff_override: bool,
     selection_mark_mode: bool,
@@ -1544,6 +1547,11 @@ struct RowHighlight {
     color: Hsla,
     options: RowHighlightOptions,
     type_id: TypeId,
+}
+
+struct BranchChangeDiffState {
+    diff: Entity<buffer_diff::BufferDiff>,
+    _subscription: Subscription,
 }
 
 #[derive(Clone, Debug)]
@@ -2184,17 +2192,32 @@ impl Editor {
             let git_store = project.read(cx).git_store().clone();
             let project = project.clone();
             project_subscriptions.push(cx.subscribe(&git_store, move |this, _, event, cx| {
-                if let GitStoreEvent::RepositoryAdded = event {
-                    this.load_diff_task = Some(
-                        update_uncommitted_diff_for_buffer(
-                            cx.entity(),
-                            &project,
-                            this.buffer.read(cx).all_buffers(),
-                            this.buffer.clone(),
-                            cx,
-                        )
-                        .shared(),
-                    );
+                match event {
+                    GitStoreEvent::RepositoryAdded => {
+                        this.load_diff_task = Some(
+                            update_uncommitted_diff_for_buffer(
+                                cx.entity(),
+                                &project,
+                                this.buffer.read(cx).all_buffers(),
+                                this.buffer.clone(),
+                                cx,
+                            )
+                            .shared(),
+                        );
+                        this.refresh_branch_change_highlights(cx);
+                    }
+                    GitStoreEvent::ActiveRepositoryChanged(_)
+                    | GitStoreEvent::RepositoryRemoved(_)
+                    | GitStoreEvent::RepositoryUpdated(
+                        _,
+                        RepositoryEvent::HeadChanged
+                        | RepositoryEvent::StatusesChanged
+                        | RepositoryEvent::BranchListChanged,
+                        _,
+                    ) => {
+                        this.refresh_branch_change_highlights(cx);
+                    }
+                    _ => {}
                 }
             }));
         }
@@ -2305,6 +2328,7 @@ impl Editor {
             enable_code_lens: full_mode,
             enable_mouse_wheel_zoom: full_mode,
             show_git_diff_gutter: None,
+            show_branch_change_highlights: None,
             show_code_actions: None,
             show_runnables: None,
             show_bookmarks: None,
@@ -2469,6 +2493,8 @@ impl Editor {
             serialize_folds: Task::ready(()),
             text_style_refinement: None,
             load_diff_task: load_uncommitted_diff,
+            load_branch_change_highlights_task: None,
+            branch_change_diff_subscriptions: HashMap::default(),
             temporary_diff_override: false,
             minimap: None,
             change_list: ChangeList::new(),
@@ -2623,6 +2649,7 @@ impl Editor {
             if let Some(buffer) = multi_buffer.read(cx).as_singleton() {
                 editor.register_buffer(buffer.read(cx).remote_id(), cx);
             }
+            editor.refresh_branch_change_highlights(cx);
             editor.report_editor_event(ReportEditorEvent::EditorOpened, None, cx);
         }
 
@@ -12238,6 +12265,9 @@ impl Editor {
                     )
                     .detach();
                 }
+                if self.branch_change_highlights_enabled(cx) {
+                    self.refresh_branch_change_highlights(cx);
+                }
                 self.register_visible_buffers(cx);
                 self.update_lsp_data(Some(buffer_id), window, cx);
                 self.refresh_inlay_hints(InlayHintRefreshReason::NewLinesShown, cx);
@@ -12257,6 +12287,10 @@ impl Editor {
                 if let Some(inlay_hints) = &mut self.inlay_hints {
                     inlay_hints.remove_inlay_chunk_data(removed_buffer_ids);
                 }
+                for buffer_id in removed_buffer_ids {
+                    self.branch_change_diff_subscriptions.remove(buffer_id);
+                }
+                self.recompute_branch_change_highlight_ranges(cx);
                 self.refresh_inlay_hints(
                     InlayHintRefreshReason::BuffersRemoved(removed_buffer_ids.clone()),
                     cx,
@@ -12445,6 +12479,8 @@ impl Editor {
             if self.git_blame_inline_enabled != inline_blame_enabled {
                 self.toggle_git_blame_inline_internal(false, window, cx);
             }
+
+            self.refresh_branch_change_highlights(cx);
 
             let minimap_settings = EditorSettings::get_global(cx).minimap;
             if self.minimap_visibility != MinimapVisibility::Disabled {
