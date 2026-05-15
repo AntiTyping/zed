@@ -181,9 +181,7 @@ impl Editor {
 
     pub fn branch_change_highlights_enabled(&self, cx: &App) -> bool {
         self.supports_branch_change_highlights(cx)
-            && self
-                .show_branch_change_highlights
-                .unwrap_or_else(|| ProjectSettings::get_global(cx).git.branch_change_highlights)
+            && ProjectSettings::get_global(cx).git.branch_change_highlights
     }
 
     pub fn supports_branch_change_highlights(&self, cx: &App) -> bool {
@@ -206,13 +204,17 @@ impl Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let enabled = !self.branch_change_highlights_enabled(cx);
-        self.show_branch_change_highlights = Some(enabled);
-        if enabled {
-            self.refresh_branch_change_highlights(cx);
-        } else {
-            self.clear_branch_change_highlights(cx);
-        }
+        let enabled = !ProjectSettings::get_global(cx).git.branch_change_highlights;
+        let fs = self
+            .workspace()
+            .map(|workspace| workspace.read(cx).app_state().fs.clone())
+            .unwrap_or_else(|| <dyn fs::Fs>::global(cx));
+        update_settings_file(fs, cx, move |settings, _| {
+            settings
+                .git
+                .get_or_insert_default()
+                .branch_change_highlights = Some(enabled);
+        });
         cx.notify();
     }
 
