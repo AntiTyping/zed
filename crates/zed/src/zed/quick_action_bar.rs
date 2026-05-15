@@ -5,8 +5,8 @@ use agent_settings::AgentSettings;
 use editor::actions::{
     AddSelectionAbove, AddSelectionBelow, CodeActionSource, DuplicateLineDown, GoToDiagnostic,
     GoToHunk, GoToPreviousDiagnostic, GoToPreviousHunk, MoveLineDown, MoveLineUp, SelectAll,
-    SelectLargerSyntaxNode, SelectNext, SelectSmallerSyntaxNode, ToggleCodeActions,
-    ToggleDiagnostics, ToggleGoToLine, ToggleInlineDiagnostics,
+    SelectLargerSyntaxNode, SelectNext, SelectSmallerSyntaxNode, ToggleBranchChangeHighlights,
+    ToggleCodeActions, ToggleDiagnostics, ToggleGoToLine, ToggleInlineDiagnostics,
 };
 use editor::code_context_menus::{CodeContextMenu, ContextMenuOrigin};
 use editor::{Editor, EditorSettings};
@@ -126,6 +126,8 @@ impl Render for QuickActionBar {
         let inline_diagnostics_enabled = editor_value.show_inline_diagnostics();
         let git_blame_inline_enabled = editor_value.git_blame_inline_enabled();
         let show_git_blame_gutter = editor_value.show_git_blame_gutter();
+        let branch_change_highlights_supported = editor_value.supports_branch_change_highlights(cx);
+        let branch_change_highlights_enabled = editor_value.branch_change_highlights_enabled(cx);
         let auto_signature_help_enabled = editor_value.auto_signature_help_enabled(cx);
         let show_line_numbers = editor_value.line_numbers_enabled(cx);
         let has_edit_prediction_provider = editor_value.edit_prediction_provider().is_some();
@@ -612,6 +614,30 @@ impl Render for QuickActionBar {
                                             .ok();
                                     }
                                 },
+                            );
+
+                            menu = menu.item(
+                                ContextMenuEntry::new("Branch Change Highlights")
+                                    .toggleable(
+                                        IconPosition::Start,
+                                        branch_change_highlights_enabled,
+                                    )
+                                    .disabled(!branch_change_highlights_supported)
+                                    .action(ToggleBranchChangeHighlights.boxed_clone())
+                                    .handler({
+                                        let editor = editor.clone();
+                                        move |window, cx| {
+                                            editor
+                                                .update(cx, |editor, cx| {
+                                                    editor.toggle_branch_change_highlights(
+                                                        &ToggleBranchChangeHighlights,
+                                                        window,
+                                                        cx,
+                                                    )
+                                                })
+                                                .ok();
+                                        }
+                                    }),
                             );
 
                             menu = menu.toggleable_entry(
