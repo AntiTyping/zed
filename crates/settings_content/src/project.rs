@@ -477,6 +477,10 @@ pub struct GitSettings {
     ///
     /// Default: tracked_files
     pub git_gutter: Option<GitGutterSetting>,
+    /// Whether or not to highlight lines changed on the current branch.
+    ///
+    /// Default: false
+    pub branch_change_highlights: Option<bool>,
     /// Sets the debounce threshold (in milliseconds) after which changes are reflected in the git gutter.
     ///
     /// Default: 0

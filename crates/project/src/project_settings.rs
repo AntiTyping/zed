@@ -432,6 +432,10 @@ pub struct GitSettings {
     ///
     /// Default: tracked_files
     pub git_gutter: settings::GitGutterSetting,
+    /// Whether or not to highlight lines changed on the current branch.
+    ///
+    /// Default: false
+    pub branch_change_highlights: bool,
     /// Sets the debounce threshold (in milliseconds) after which changes are reflected in the git gutter.
     ///
     /// Default: 0
@@ -630,6 +634,7 @@ impl Settings for ProjectSettings {
         let git_settings = GitSettings {
             enabled: git_enabled,
             git_gutter: git.git_gutter.unwrap(),
+            branch_change_highlights: git.branch_change_highlights.unwrap_or(false),
             gutter_debounce: git.gutter_debounce.unwrap_or_default(),
             inline_blame: {
                 let inline = git.inline_blame.unwrap();

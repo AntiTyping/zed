@@ -1573,6 +1573,9 @@
     // 2. Hide the gutter
     //      "git_gutter": "hide"
     "git_gutter": "tracked_files",
+    // Whether to highlight lines changed on the current branch, including
+    // committed changes compared to the default branch.
+    "branch_change_highlights": false,
     /// Sets the debounce threshold (in milliseconds) after which changes are reflected in the git gutter.
     ///
     /// Default: 0

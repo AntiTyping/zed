@@ -999,6 +999,52 @@ impl GitStore {
         cx.background_spawn(async move { task.await.map_err(|e| anyhow!("{e}")) })
     }
 
+    pub fn open_branch_change_diff(
+        &mut self,
+        buffer: Entity<Buffer>,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<Entity<BufferDiff>>>> {
+        let buffer_id = buffer.read(cx).remote_id();
+        let Some((repo, repo_path)) = self.repository_and_path_for_buffer_id(buffer_id, cx) else {
+            return Task::ready(Err(anyhow!("failed to find git repository for buffer")));
+        };
+
+        let default_branch = repo.update(cx, |repo, _| repo.default_branch(true));
+        cx.spawn(async move |this, cx| {
+            let Some(base_ref) = default_branch
+                .await?
+                .context("failed to determine default branch")?
+            else {
+                return Ok(None);
+            };
+
+            let tree_diff = repo.update(cx, |repo, cx| {
+                repo.diff_tree(
+                    DiffTreeType::MergeBase {
+                        base: base_ref,
+                        head: "HEAD".into(),
+                    },
+                    cx,
+                )
+            });
+            let tree_diff = tree_diff.await??;
+            let Some(tree_status) = tree_diff.entries.get(&repo_path).cloned() else {
+                return Ok(None);
+            };
+
+            let oid = match tree_status {
+                TreeDiffStatus::Added => None,
+                TreeDiffStatus::Modified { old } | TreeDiffStatus::Deleted { old } => Some(old),
+            };
+            let diff = this
+                .update(cx, |this, cx| {
+                    this.open_diff_since(oid, buffer.clone(), repo.clone(), cx)
+                })?
+                .await?;
+            Ok(Some(diff))
+        })
+    }
+
     #[ztracing::instrument(skip_all)]
     pub fn open_uncommitted_diff(
         &mut self,
