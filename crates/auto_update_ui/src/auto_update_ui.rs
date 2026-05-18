@@ -60,6 +60,16 @@ struct ReleaseNotesBody {
     release_notes: String,
 }
 
+const MALFORMED_RELEASES_URL_PREFIX: &str = "undefined/releases/";
+
+fn normalize_release_notes_links(release_notes: String, releases_url_prefix: &str) -> String {
+    if release_notes.contains(MALFORMED_RELEASES_URL_PREFIX) {
+        release_notes.replace(MALFORMED_RELEASES_URL_PREFIX, releases_url_prefix)
+    } else {
+        release_notes
+    }
+}
+
 fn notify_release_notes_failed_to_show(
     workspace: &mut Workspace,
     _window: &mut Window,
@@ -107,6 +117,7 @@ fn view_release_notes_locally(
         release_channel.dev_name(),
         version
     ));
+    let releases_url_prefix = client.build_url("/releases/");
 
     let markdown = workspace
         .app_state()
@@ -124,12 +135,25 @@ fn view_release_notes_locally(
         };
 
         let mut body = Vec::new();
-        response.body_mut().read_to_end(&mut body).await.ok();
+        if response
+            .body_mut()
+            .read_to_end(&mut body)
+            .await
+            .log_err()
+            .is_none()
+        {
+            workspace
+                .update_in(cx, notify_release_notes_failed_to_show)
+                .log_err();
+            return;
+        }
 
         let body: serde_json::Result<ReleaseNotesBody> = serde_json::from_slice(body.as_slice());
 
         let res: Option<()> = maybe!(async {
-            let body = body.ok()?;
+            let mut body = body.ok()?;
+            body.release_notes =
+                normalize_release_notes_links(body.release_notes, &releases_url_prefix);
             let project = workspace
                 .read_with(cx, |workspace, _| workspace.project().clone())
                 .ok()?;
@@ -178,6 +202,26 @@ fn view_release_notes_locally(
         }
     })
     .detach();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_release_notes_links;
+
+    #[test]
+    fn release_notes_links_use_zed_release_origin() {
+        let release_notes = "# [Zed v1.2.6](undefined/releases/stable/1.2.6)\n\
+            See [v1.2.5](undefined/releases/stable/1.2.5)."
+            .to_string();
+
+        let normalized = normalize_release_notes_links(release_notes, "https://zed.dev/releases/");
+
+        assert_eq!(
+            normalized,
+            "# [Zed v1.2.6](https://zed.dev/releases/stable/1.2.6)\n\
+            See [v1.2.5](https://zed.dev/releases/stable/1.2.5)."
+        );
+    }
 }
 
 #[derive(Clone)]
