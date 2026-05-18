@@ -6660,7 +6660,7 @@ impl Render for GitPanel {
 
 impl Focusable for GitPanel {
     fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
-        if self.entries.is_empty() {
+        if self.entries.is_empty() && self.active_repository.is_some() {
             self.commit_editor.focus_handle(cx)
         } else {
             self.focus_handle.clone()
@@ -7512,6 +7512,42 @@ mod tests {
             message,
             "Your local changes to the following files would be overwritten by merge"
         );
+    }
+
+    #[gpui::test]
+    async fn test_focus_handle_without_repository_uses_panel(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/root",
+            json!({
+                "project": {
+                    "src": {
+                        "main.rs": "fn main() {}"
+                    }
+                }
+            }),
+        )
+        .await;
+
+        let project = Project::test(fs.clone(), [Path::new(path!("/root/project"))], cx).await;
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+        let panel = workspace.update_in(cx, GitPanel::new);
+
+        panel.read_with(cx, |panel, cx| {
+            assert!(panel.active_repository.is_none());
+            assert!(panel.entries.is_empty());
+            assert_eq!(
+                Focusable::focus_handle(panel, cx),
+                panel.focus_handle.clone(),
+                "the Git panel should remain focusable when no repository is active"
+            );
+        });
     }
 
     #[gpui::test]
