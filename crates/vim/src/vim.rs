@@ -705,7 +705,11 @@ impl Vim {
                 editor,
                 cx,
                 |vim, _: &SwitchToHelixNormalMode, window, cx| {
-                    vim.switch_mode(Mode::HelixNormal, true, window, cx)
+                    if matches!(vim.mode, Mode::Insert | Mode::Replace) {
+                        vim.normal_before(&NormalBefore, window, cx);
+                    } else {
+                        vim.switch_mode(Mode::HelixNormal, true, window, cx);
+                    }
                 },
             );
             Vim::action(editor, cx, |_, _: &PushForcedMotion, _, cx| {

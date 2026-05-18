@@ -783,7 +783,7 @@ impl Vim {
                 let snapshot = editor.buffer().read(cx).snapshot(cx);
 
                 let selection_end_rows: BTreeSet<u32> = selections
-                    .into_iter()
+                    .iter()
                     .map(|selection| {
                         if !selection.is_empty() && selection.end.column == 0 {
                             selection.end.row.saturating_sub(1)
@@ -792,6 +792,17 @@ impl Vim {
                         }
                     })
                     .collect();
+                let selection_target_rows = selections
+                    .iter()
+                    .map(|selection| {
+                        if !selection.is_empty() && selection.end.column == 0 {
+                            selection.end.row.saturating_sub(1)
+                        } else {
+                            selection.end.row
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let inserted_rows = selection_end_rows.iter().copied().collect::<Vec<_>>();
 
                 let mut auto_indent_edits = Vec::new();
                 let mut plain_edits = Vec::new();
@@ -814,27 +825,31 @@ impl Vim {
                     }
                 }
 
-                editor.change_selections(Default::default(), window, cx, |s| {
-                    s.move_with(&mut |map, selection| {
-                        let current_line = if !selection.is_empty() && selection.end.column() == 0 {
-                            // If this is an insert after a selection to the end of the line, the
-                            // cursor needs to be bumped back, because it'll be at the start of the
-                            // *next* line.
-                            map.start_of_relative_buffer_row(selection.end, -1)
-                        } else {
-                            selection.end
-                        };
-                        let insert_point = motion::end_of_line(map, false, current_line, 1);
-                        selection.collapse_to(insert_point, SelectionGoal::None)
-                    });
-                });
-
                 if !plain_edits.is_empty() {
                     editor.edit(plain_edits, cx);
                 }
                 if !auto_indent_edits.is_empty() {
                     editor.edit_with_autoindent(auto_indent_edits, cx);
                 }
+
+                editor.change_selections(Default::default(), window, cx, |s| {
+                    let map = s.display_snapshot().clone();
+                    let target_ranges = selection_target_rows.iter().map(|row| {
+                        let inserted_rows_before = inserted_rows
+                            .iter()
+                            .take_while(|inserted_row| *inserted_row < row)
+                            .count() as u32;
+                        let inserted_row = row + inserted_rows_before + 1;
+                        let insert_point = motion::end_of_line(
+                            &map,
+                            false,
+                            Point::new(inserted_row, 0).to_display_point(&map),
+                            1,
+                        );
+                        insert_point..insert_point
+                    });
+                    s.select_display_ranges(target_ranges);
+                });
             });
         });
     }

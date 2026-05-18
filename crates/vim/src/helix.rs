@@ -1727,7 +1727,7 @@ mod test {
 
     use super::{HELIX_JUMP_LABEL_LIMIT, HelixJumpToWord};
     use crate::{
-        HELIX_JUMP_OVERLAY_KEY, Vim, VimAddon,
+        HELIX_JUMP_OVERLAY_KEY, SwitchToHelixNormalMode, Vim, VimAddon,
         state::{Mode, Operator},
         test::VimTestContext,
     };
@@ -2546,6 +2546,38 @@ mod test {
         assert_eq!(cx.mode(), Mode::HelixSelect);
         cx.simulate_keystrokes("escape");
         assert_eq!(cx.mode(), Mode::HelixNormal);
+    }
+
+    #[gpui::test]
+    async fn test_switch_to_helix_normal_from_insert_preserves_insert_line_below_position(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut cx = VimTestContext::new(cx, true).await;
+        cx.enable_helix();
+        cx.update(|_, cx| {
+            cx.bind_keys([KeyBinding::new(
+                "j j",
+                SwitchToHelixNormalMode,
+                Some("vim_mode == insert"),
+            )]);
+        });
+
+        cx.set_state("hello world!ˇ", Mode::Insert);
+        cx.simulate_keystrokes("j j");
+        cx.simulate_keystrokes("o");
+        let state_after_custom_binding = cx.editor_state();
+
+        cx.set_state("hello world!ˇ", Mode::Insert);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_keystrokes("o");
+        let state_after_escape = cx.editor_state();
+
+        cx.set_state("hello world!ˇ", Mode::HelixNormal);
+        cx.simulate_keystrokes("o");
+
+        assert_eq!(state_after_escape, cx.editor_state());
+        assert_eq!(state_after_custom_binding, cx.editor_state());
+        cx.assert_state("hello world!\nˇ", Mode::Insert);
     }
 
     #[gpui::test]
