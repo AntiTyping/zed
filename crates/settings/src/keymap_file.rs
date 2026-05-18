@@ -1527,6 +1527,44 @@ mod tests {
         KeymapFile::parse(json).unwrap();
     }
 
+    #[test]
+    fn linux_and_windows_keymaps_keep_ctrl_enter_for_editor_newline_below() {
+        for (name, keymap) in [
+            (
+                "linux",
+                include_str!("../../../assets/keymaps/default-linux.json"),
+            ),
+            (
+                "windows",
+                include_str!("../../../assets/keymaps/default-windows.json"),
+            ),
+        ] {
+            let keymap = KeymapFile::parse(keymap).unwrap();
+            let mut has_newline_below_binding = false;
+
+            for section in &keymap.0 {
+                for (keystroke, action) in section.bindings() {
+                    if keystroke == "ctrl-enter"
+                        && section.context.contains("Editor")
+                        && section.context.contains("mode == full")
+                    {
+                        let action = action.to_string();
+                        assert_ne!(
+                            action, "assistant::InlineAssist",
+                            "{name} keymap should not shadow editor::NewlineBelow"
+                        );
+                        has_newline_below_binding |= action == "editor::NewlineBelow";
+                    }
+                }
+            }
+
+            assert!(
+                has_newline_below_binding,
+                "{name} keymap should bind ctrl-enter to editor::NewlineBelow"
+            );
+        }
+    }
+
     #[gpui::test]
     fn keymap_section_unbinds_are_loaded_before_bindings(cx: &mut App) {
         let key_bindings = match KeymapFile::load(
