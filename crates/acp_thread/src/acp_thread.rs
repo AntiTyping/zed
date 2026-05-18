@@ -266,6 +266,19 @@ pub struct ToolCall {
 }
 
 impl ToolCall {
+    fn label_title(title: &str, kind: acp::ToolKind) -> String {
+        if kind == acp::ToolKind::Execute {
+            title.to_owned()
+        } else {
+            let title = if let Some((first_line, _)) = title.split_once("\n") {
+                first_line.to_owned() + "…"
+            } else {
+                title.to_owned()
+            };
+            MarkdownEscaped(&title).to_string()
+        }
+    }
+
     fn from_acp(
         tool_call: acp::ToolCall,
         status: ToolCallStatus,
@@ -274,15 +287,7 @@ impl ToolCall {
         terminals: &HashMap<acp::TerminalId, Entity<Terminal>>,
         cx: &mut App,
     ) -> Result<Self> {
-        let title = if tool_call.kind == acp::ToolKind::Execute {
-            tool_call.title
-        } else if tool_call.kind == acp::ToolKind::Edit {
-            MarkdownEscaped(tool_call.title.as_str()).to_string()
-        } else if let Some((first_line, _)) = tool_call.title.split_once("\n") {
-            first_line.to_owned() + "…"
-        } else {
-            tool_call.title
-        };
+        let title = Self::label_title(&tool_call.title, tool_call.kind);
         let mut content = Vec::with_capacity(tool_call.content.len());
         for item in tool_call.content {
             if let Some(item) = ToolCallContent::from_acp(
@@ -368,16 +373,9 @@ impl ToolCall {
                     });
                 }
             }
+            let label_title = Self::label_title(&title, self.kind);
             self.label.update(cx, |label, cx| {
-                if self.kind == acp::ToolKind::Execute {
-                    label.replace(title, cx);
-                } else if self.kind == acp::ToolKind::Edit {
-                    label.replace(MarkdownEscaped(&title).to_string(), cx)
-                } else if let Some((first_line, _)) = title.split_once("\n") {
-                    label.replace(first_line.to_owned() + "…", cx);
-                } else {
-                    label.replace(title, cx);
-                }
+                label.replace(label_title, cx);
             });
         }
 
@@ -3237,6 +3235,32 @@ mod tests {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
         });
+    }
+
+    #[gpui::test]
+    fn test_non_terminal_tool_call_labels_escape_markdown(cx: &mut TestAppContext) {
+        init_test(cx);
+
+        let language_registry = Arc::new(LanguageRegistry::test(cx.executor()));
+        let tool_call = cx
+            .update(|cx| {
+                ToolCall::from_acp(
+                    acp::ToolCall::new("read", "Read __tests__/a.js").kind(acp::ToolKind::Read),
+                    ToolCallStatus::InProgress,
+                    language_registry,
+                    PathStyle::local(),
+                    &HashMap::default(),
+                    cx,
+                )
+            })
+            .unwrap();
+
+        assert_eq!(
+            tool_call
+                .label
+                .read_with(cx, |label, _| label.source().to_string()),
+            r"Read \_\_tests\_\_/a.js"
+        );
     }
 
     #[gpui::test]
