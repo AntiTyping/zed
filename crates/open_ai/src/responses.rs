@@ -156,6 +156,34 @@ pub struct ResponseError {
     pub param: Option<Value>,
 }
 
+#[derive(Debug, Clone)]
+pub struct GenericResponseError(ResponseError);
+
+impl GenericResponseError {
+    pub fn as_response_error(&self) -> &ResponseError {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for GenericResponseError {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum GenericResponseErrorShape {
+            Nested { error: ResponseError },
+            Flat(ResponseError),
+        }
+
+        match GenericResponseErrorShape::deserialize(deserializer)? {
+            GenericResponseErrorShape::Nested { error }
+            | GenericResponseErrorShape::Flat(error) => Ok(Self(error)),
+        }
+    }
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(tag = "type")]
 pub enum StreamEvent {
@@ -276,7 +304,7 @@ pub enum StreamEvent {
     #[serde(rename = "error")]
     GenericError {
         #[serde(flatten)]
-        error: ResponseError,
+        error: GenericResponseError,
     },
     #[serde(other)]
     Unknown,
@@ -296,6 +324,40 @@ pub struct ResponseSummary {
     pub usage: Option<ResponseUsage>,
     #[serde(default)]
     pub output: Vec<ResponseOutputItem>,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::StreamEvent;
+
+    #[test]
+    fn parses_generic_responses_stream_error_event() {
+        let event = serde_json::from_value::<StreamEvent>(json!({
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "code": "context_length_exceeded",
+                "message": "Your input exceeds the context window.",
+                "param": "input"
+            },
+            "sequence_number": 2
+        }))
+        .expect("generic error event should deserialize");
+
+        let StreamEvent::GenericError { error } = event else {
+            panic!("expected generic error event");
+        };
+
+        let error = error.as_response_error();
+        assert_eq!(error.code.as_deref(), Some("context_length_exceeded"));
+        assert_eq!(error.message, "Your input exceeds the context window.");
+        assert_eq!(
+            error.param.as_ref().and_then(|param| param.as_str()),
+            Some("input")
+        );
+    }
 }
 
 #[derive(Deserialize, Debug, Default, Clone)]
