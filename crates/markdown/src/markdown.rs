@@ -296,6 +296,7 @@ impl MarkdownStyle {
                     }),
                 },
             ),
+            table_columns_min_size: matches!(font, MarkdownFont::Agent | MarkdownFont::Preview),
             ..Default::default()
         }
     }
@@ -3388,6 +3389,30 @@ mod tests {
                 (6, 84),
             ]],
         );
+    }
+
+    #[gpui::test]
+    fn themed_agent_and_preview_markdown_use_content_sized_table_columns(cx: &mut TestAppContext) {
+        struct TestWindow;
+
+        impl Render for TestWindow {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        ensure_theme_initialized(cx);
+        let (_, cx) = cx.add_window_view(|_, _| TestWindow);
+
+        cx.update(|window, cx| {
+            assert!(MarkdownStyle::themed(MarkdownFont::Agent, window, cx).table_columns_min_size);
+            assert!(
+                MarkdownStyle::themed(MarkdownFont::Preview, window, cx).table_columns_min_size
+            );
+            assert!(
+                !MarkdownStyle::themed(MarkdownFont::Editor, window, cx).table_columns_min_size
+            );
+        });
     }
 
     fn render_markdown(markdown: &str, cx: &mut TestAppContext) -> RenderedText {
