@@ -14,7 +14,10 @@ use nucleo::pattern::Pattern;
 use fuzzy::CharBag;
 
 use crate::matcher::{self, LENGTH_PENALTY};
-use crate::{Cancelled, Case, Query, case_penalty, count_case_mismatches, positions_from_sorted};
+use crate::{
+    Cancelled, Case, Query, case_penalty, count_case_mismatches, normalize_for_matching,
+    positions_from_normalized_sorted,
+};
 
 #[derive(Clone, Debug)]
 pub struct PathMatchCandidate<'a> {
@@ -175,7 +178,10 @@ fn path_match_helper<'a>(
             candidate_buf.push_str(candidate.path.as_unix_str());
         }
 
-        let haystack = Utf32Str::new(&candidate_buf, &mut buf);
+        let normalized_candidate_buf = normalize_for_matching(&candidate_buf);
+        let candidate_for_matching = normalized_candidate_buf.as_ref();
+
+        let haystack = Utf32Str::new(candidate_for_matching, &mut buf);
 
         let Some(score) = query.pattern.indices(haystack, matcher, &mut matched_chars) else {
             continue;
@@ -184,7 +190,7 @@ fn path_match_helper<'a>(
         let case_mismatches = count_case_mismatches(
             query.query_chars.as_deref(),
             &matched_chars,
-            &candidate_buf,
+            candidate_for_matching,
             &mut candidate_chars,
         );
 
@@ -192,10 +198,15 @@ fn path_match_helper<'a>(
         matched_chars.dedup();
 
         let length_penalty = candidate_buf.len() as f64 * LENGTH_PENALTY;
-        let filename_bonus = get_filename_match_bonus(&candidate_buf, &query.pattern, matcher);
+        let filename_bonus =
+            get_filename_match_bonus(candidate_for_matching, &query.pattern, matcher);
         let positive = (score as f64 + filename_bonus) * case_penalty(case_mismatches);
         let adjusted_score = positive - length_penalty;
-        let positions = positions_from_sorted(&candidate_buf, &matched_chars);
+        let positions = positions_from_normalized_sorted(
+            &candidate_buf,
+            candidate_for_matching,
+            &matched_chars,
+        );
 
         results.push(PathMatch {
             score: adjusted_score,
@@ -353,4 +364,28 @@ pub async fn match_path_sets<'a, Set: PathMatchCandidateSet<'a>>(
     let mut results = segment_results.concat();
     util::truncate_to_bottom_n_sorted_by(&mut results, max_results, &|a, b| b.cmp(a));
     results
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn matches_nfc_query_against_nfd_path() {
+        let path = RelPath::unix("gro\u{308}ssen.md").unwrap();
+        let candidates = vec![PathMatchCandidate::new(path, false, None)];
+
+        let results = match_fixed_path_set(
+            candidates,
+            0,
+            None,
+            "grö",
+            Case::Ignore,
+            10,
+            PathStyle::Posix,
+        );
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].path.as_ref(), path);
+    }
 }

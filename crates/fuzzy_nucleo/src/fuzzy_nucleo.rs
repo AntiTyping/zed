@@ -2,8 +2,11 @@ mod matcher;
 mod paths;
 mod strings;
 
+use std::borrow::Cow;
+
 use fuzzy::CharBag;
 use nucleo::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
+use unicode_normalization::{UnicodeNormalization, char::canonical_combining_class};
 
 pub use paths::{
     PathMatch, PathMatchCandidate, PathMatchCandidateSet, match_fixed_path_set, match_path_sets,
@@ -70,20 +73,35 @@ impl Query {
             return None;
         }
         let normalized = query.split_whitespace().collect::<Vec<_>>().join(" ");
+        let normalized = normalize_for_matching(&normalized);
+        let normalized = normalized.as_ref();
         let pattern = Pattern::new(
-            &normalized,
+            normalized,
             CaseMatching::Ignore,
             Normalization::Smart,
             AtomKind::Fuzzy,
         );
-        let wants_case_penalty = case.is_smart() && query.chars().any(|c| c.is_uppercase());
+        let wants_case_penalty = case.is_smart() && normalized.chars().any(|c| c.is_uppercase());
         let query_chars =
-            wants_case_penalty.then(|| query.chars().filter(|c| !c.is_whitespace()).collect());
+            wants_case_penalty.then(|| normalized.chars().filter(|c| !c.is_whitespace()).collect());
         Some(Query {
             pattern,
             query_chars,
-            char_bag: CharBag::from(query),
+            char_bag: CharBag::from(normalized),
         })
+    }
+}
+
+pub(crate) fn normalize_for_matching(candidate: &str) -> Cow<'_, str> {
+    if candidate.is_ascii() {
+        return Cow::Borrowed(candidate);
+    }
+
+    let normalized = candidate.nfc().collect::<String>();
+    if normalized == candidate {
+        Cow::Borrowed(candidate)
+    } else {
+        Cow::Owned(normalized)
     }
 }
 
@@ -139,4 +157,50 @@ pub(crate) fn positions_from_sorted(s: &str, sorted_char_indices: &[u32]) -> Vec
         }
     }
     out
+}
+
+pub(crate) fn positions_from_normalized_sorted(
+    original: &str,
+    normalized: &str,
+    sorted_char_indices: &[u32],
+) -> Vec<usize> {
+    if original == normalized {
+        return positions_from_sorted(original, sorted_char_indices);
+    }
+
+    let offsets = normalized_char_offsets_in_original(original);
+    sorted_char_indices
+        .iter()
+        .filter_map(|index| offsets.get(*index as usize).copied())
+        .collect()
+}
+
+fn normalized_char_offsets_in_original(original: &str) -> Vec<usize> {
+    let mut offsets = Vec::new();
+    let mut segment = String::new();
+    let mut segment_start = 0;
+    let mut has_segment = false;
+
+    for (byte_offset, character) in original.char_indices() {
+        if !has_segment || canonical_combining_class(character) == 0 {
+            if has_segment {
+                push_normalized_segment_offsets(&segment, segment_start, &mut offsets);
+                segment.clear();
+            }
+            segment_start = byte_offset;
+            has_segment = true;
+        }
+
+        segment.push(character);
+    }
+
+    if has_segment {
+        push_normalized_segment_offsets(&segment, segment_start, &mut offsets);
+    }
+
+    offsets
+}
+
+fn push_normalized_segment_offsets(segment: &str, segment_start: usize, offsets: &mut Vec<usize>) {
+    offsets.extend(segment.nfc().map(|_| segment_start));
 }

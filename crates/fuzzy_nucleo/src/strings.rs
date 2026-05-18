@@ -12,7 +12,7 @@ use nucleo::Utf32Str;
 use crate::{
     Cancelled, Case, LengthPenalty, Query, case_penalty, count_case_mismatches,
     matcher::{self, LENGTH_PENALTY},
-    positions_from_sorted,
+    normalize_for_matching, positions_from_normalized_sorted,
 };
 use fuzzy::CharBag;
 
@@ -249,7 +249,10 @@ where
             continue;
         }
 
-        let haystack: Utf32Str = Utf32Str::new(borrowed.string.as_ref(), &mut buf);
+        let normalized_candidate = normalize_for_matching(borrowed.string.as_ref());
+        let candidate_for_matching = normalized_candidate.as_ref();
+
+        let haystack: Utf32Str = Utf32Str::new(candidate_for_matching, &mut buf);
 
         let Some(score) = query.pattern.indices(haystack, matcher, &mut matched_chars) else {
             continue;
@@ -258,7 +261,7 @@ where
         let case_mismatches = count_case_mismatches(
             query.query_chars.as_deref(),
             &matched_chars,
-            borrowed.string.as_ref(),
+            candidate_for_matching,
             &mut candidate_chars,
         );
 
@@ -268,7 +271,11 @@ where
         let positive = score as f64 * case_penalty(case_mismatches);
         let adjusted_score =
             positive - length_penalty_for(borrowed.string.as_ref(), length_penalty);
-        let positions = positions_from_sorted(borrowed.string.as_ref(), &matched_chars);
+        let positions = positions_from_normalized_sorted(
+            borrowed.string.as_ref(),
+            candidate_for_matching,
+            &matched_chars,
+        );
 
         results.push(StringMatch {
             candidate_id: borrowed.id,
@@ -497,6 +504,25 @@ mod tests {
         for &pos in &m.positions {
             assert!(m.string.is_char_boundary(pos));
         }
+    }
+
+    #[gpui::test]
+    async fn test_matches_nfc_query_against_nfd_candidate(executor: BackgroundExecutor) {
+        let cs = candidates(&["gro\u{308}ssen.md"]);
+        let cancel = AtomicBool::new(false);
+        let results = match_strings_async(
+            &cs,
+            "grö",
+            Case::Ignore,
+            LengthPenalty::Off,
+            10,
+            &cancel,
+            executor,
+        )
+        .await;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].string, "gro\u{308}ssen.md");
     }
 
     #[gpui::test]
