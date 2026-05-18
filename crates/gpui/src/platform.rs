@@ -265,7 +265,7 @@ pub trait PlatformDisplay: Debug {
 
     /// Get the default bounds for this display to place a window
     fn default_bounds(&self) -> Bounds<Pixels> {
-        let bounds = self.bounds();
+        let bounds = self.visible_bounds();
         let center = bounds.center();
         let clipped_window_size = DEFAULT_WINDOW_SIZE.min(&bounds.size);
 
@@ -2249,6 +2249,48 @@ mod image_tests {
         for pixel in bytes.chunks_exact(4) {
             assert_eq!(pixel, &[0xF8, 0xBD, 0x38, 0xFF]);
         }
+    }
+}
+
+#[cfg(test)]
+mod default_bounds_tests {
+    use super::*;
+
+    #[derive(Debug)]
+    struct TestDisplay {
+        bounds: Bounds<Pixels>,
+        visible_bounds: Bounds<Pixels>,
+    }
+
+    impl PlatformDisplay for TestDisplay {
+        fn id(&self) -> DisplayId {
+            DisplayId::new(1)
+        }
+
+        fn uuid(&self) -> Result<Uuid> {
+            Ok(Uuid::nil())
+        }
+
+        fn bounds(&self) -> Bounds<Pixels> {
+            self.bounds
+        }
+
+        fn visible_bounds(&self) -> Bounds<Pixels> {
+            self.visible_bounds
+        }
+    }
+
+    #[test]
+    fn test_display_default_bounds_use_visible_bounds() {
+        let display = TestDisplay {
+            bounds: Bounds::new(point(px(0.), px(0.)), size(px(1920.), px(1080.))),
+            visible_bounds: Bounds::new(point(px(0.), px(80.)), size(px(1920.), px(1000.))),
+        };
+
+        let default_bounds = display.default_bounds();
+
+        assert!(default_bounds.origin.y >= display.visible_bounds.origin.y);
+        assert!(default_bounds.bottom() <= display.visible_bounds.bottom());
     }
 }
 
