@@ -47,6 +47,8 @@ pub mod repository_selector;
 pub mod stash_picker;
 pub mod text_diff_view;
 pub mod worktree_names;
+pub mod worktree_panel;
+mod worktree_panel_settings;
 pub mod worktree_picker;
 pub mod worktree_service;
 
@@ -65,6 +67,7 @@ pub fn init(cx: &mut App) {
         ProjectDiff::register(workspace, cx);
         CommitModal::register(workspace);
         git_panel::register(workspace);
+        worktree_panel::register(workspace);
         repository_selector::register(workspace);
         git_picker::register(workspace);
 
