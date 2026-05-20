@@ -657,6 +657,15 @@ async fn open_worktree_workspace(
         task.await.log_err();
     }
 
+    if !previous_state.panel_size_states.is_empty() {
+        let panel_size_states = previous_state.panel_size_states.clone();
+        window_handle.update(cx, |_multi_workspace, window, cx| {
+            new_workspace.update(cx, |workspace, cx| {
+                workspace.restore_panel_size_states(panel_size_states, window, cx);
+            });
+        })?;
+    }
+
     new_workspace
         .update(cx, |workspace, cx| {
             workspace.project().read(cx).wait_for_initial_scan(cx)
