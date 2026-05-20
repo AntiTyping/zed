@@ -695,6 +695,11 @@ impl Dock {
                             this.set_open(true, window, cx);
                             this.activate_panel(ix, window, cx);
                             window.focus(&panel.read(cx).focus_handle(cx), cx);
+                            workspace
+                                .update(cx, |workspace, cx| {
+                                    workspace.serialize_workspace(window, cx);
+                                })
+                                .ok();
                         }
                     }
                     PanelEvent::Close => {
@@ -703,6 +708,11 @@ impl Dock {
                             .is_some_and(|p| p.panel_id() == Entity::entity_id(panel))
                         {
                             this.set_open(false, window, cx);
+                            workspace
+                                .update(cx, |workspace, cx| {
+                                    workspace.serialize_workspace(window, cx);
+                                })
+                                .ok();
                         }
                     }
                 },

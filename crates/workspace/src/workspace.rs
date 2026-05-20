@@ -4383,13 +4383,19 @@ impl Workspace {
 
     /// Open the panel of the given type
     pub fn open_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut opened_panel = false;
         for dock in self.all_docks() {
             if let Some(panel_index) = dock.read(cx).panel_index_for_type::<T>() {
                 dock.update(cx, |dock, cx| {
                     dock.activate_panel(panel_index, window, cx);
                     dock.set_open(true, window, cx);
                 });
+                opened_panel = true;
             }
+        }
+
+        if opened_panel {
+            self.serialize_workspace(window, cx);
         }
     }
 
@@ -4404,13 +4410,19 @@ impl Workspace {
         self.open_panel::<T>(window, cx);
     }
 
-    pub fn close_panel<T: Panel>(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut closed_panel = false;
         for dock in self.all_docks().iter() {
             dock.update(cx, |dock, cx| {
                 if dock.panel::<T>().is_some() {
+                    closed_panel |= dock.is_open();
                     dock.set_open(false, window, cx)
                 }
             })
+        }
+
+        if closed_panel {
+            self.serialize_workspace(window, cx);
         }
     }
 
@@ -12883,6 +12895,59 @@ mod tests {
                 "Panel should not be focused after toggling with setting disabled"
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_panel_open_closed_state_is_persisted(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+
+        workspace.update(cx, |workspace, _| {
+            workspace.set_random_database_id();
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Right, 100, cx));
+            workspace.add_panel(panel, window, cx);
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_panel::<TestPanel>(window, cx);
+        });
+
+        let task = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.flush_serialization(window, cx)
+        });
+        task.await;
+
+        let persisted = cx.update(|_, cx| {
+            let kvp = db::kvp::KeyValueStore::global(cx);
+            persistence::read_default_dock_state(&kvp)
+        });
+        let persisted = persisted.expect("dock state should be persisted after opening panel");
+        assert!(persisted.right.visible);
+        assert_eq!(persisted.right.active_panel.as_deref(), Some("TestPanel"));
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.close_panel::<TestPanel>(window, cx);
+        });
+
+        let task = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.flush_serialization(window, cx)
+        });
+        task.await;
+
+        let persisted = cx.update(|_, cx| {
+            let kvp = db::kvp::KeyValueStore::global(cx);
+            persistence::read_default_dock_state(&kvp)
+        });
+        let persisted = persisted.expect("dock state should be persisted after closing panel");
+        assert!(!persisted.right.visible);
+        assert_eq!(persisted.right.active_panel.as_deref(), Some("TestPanel"));
     }
 
     #[gpui::test]
