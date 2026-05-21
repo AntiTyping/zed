@@ -1126,6 +1126,7 @@ pub struct ActiveWorktreeCreation {
 /// Stores the layout and open files so they can be restored in the new workspace.
 pub struct PreviousWorkspaceState {
     pub dock_structure: DockStructure,
+    pub panel_size_states: Vec<(String, PanelSizeState)>,
     pub open_file_paths: Vec<PathBuf>,
     pub active_file_path: Option<PathBuf>,
     pub focused_dock: Option<DockPosition>,
@@ -2279,6 +2280,16 @@ impl Workspace {
         cx: &App,
     ) -> PreviousWorkspaceState {
         let dock_structure = self.capture_dock_state(window, cx);
+        let panel_size_states = self
+            .all_docks()
+            .into_iter()
+            .flat_map(|dock| {
+                dock.read(cx)
+                    .panel_size_states()
+                    .into_iter()
+                    .map(|(panel_key, size_state)| (panel_key.to_string(), size_state))
+            })
+            .collect();
         let open_file_paths = self.open_item_abs_paths(cx);
         let active_file_path = self
             .active_item(cx)
@@ -2291,6 +2302,7 @@ impl Workspace {
 
         PreviousWorkspaceState {
             dock_structure,
+            panel_size_states,
             open_file_paths,
             active_file_path,
             focused_dock,
@@ -2385,6 +2397,29 @@ impl Workspace {
         }
 
         did_set
+    }
+
+    pub fn restore_panel_size_states(
+        &mut self,
+        panel_size_states: Vec<(String, dock::PanelSizeState)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (panel_key, size_state) in panel_size_states {
+            let mut did_set = false;
+            for dock in self.all_docks() {
+                if dock.update(cx, |dock, cx| {
+                    dock.set_panel_size_state_for_key(&panel_key, size_state, window, cx)
+                }) {
+                    did_set = true;
+                    break;
+                }
+            }
+
+            if did_set {
+                self.persist_panel_size_state(&panel_key, size_state, cx);
+            }
+        }
     }
 
     pub fn toggle_dock_panel_flexible_size(
@@ -4383,13 +4418,19 @@ impl Workspace {
 
     /// Open the panel of the given type
     pub fn open_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut opened_panel = false;
         for dock in self.all_docks() {
             if let Some(panel_index) = dock.read(cx).panel_index_for_type::<T>() {
                 dock.update(cx, |dock, cx| {
                     dock.activate_panel(panel_index, window, cx);
                     dock.set_open(true, window, cx);
                 });
+                opened_panel = true;
             }
+        }
+
+        if opened_panel {
+            self.serialize_workspace(window, cx);
         }
     }
 
@@ -4404,13 +4445,19 @@ impl Workspace {
         self.open_panel::<T>(window, cx);
     }
 
-    pub fn close_panel<T: Panel>(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn close_panel<T: Panel>(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut closed_panel = false;
         for dock in self.all_docks().iter() {
             dock.update(cx, |dock, cx| {
                 if dock.panel::<T>().is_some() {
+                    closed_panel |= dock.is_open();
                     dock.set_open(false, window, cx)
                 }
             })
+        }
+
+        if closed_panel {
+            self.serialize_workspace(window, cx);
         }
     }
 
@@ -12886,6 +12933,59 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_panel_open_closed_state_is_persisted(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+
+        let project = Project::test(fs, [], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+
+        workspace.update(cx, |workspace, _| {
+            workspace.set_random_database_id();
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Right, 100, cx));
+            workspace.add_panel(panel, window, cx);
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.open_panel::<TestPanel>(window, cx);
+        });
+
+        let task = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.flush_serialization(window, cx)
+        });
+        task.await;
+
+        let persisted = cx.update(|_, cx| {
+            let kvp = db::kvp::KeyValueStore::global(cx);
+            persistence::read_default_dock_state(&kvp)
+        });
+        let persisted = persisted.expect("dock state should be persisted after opening panel");
+        assert!(persisted.right.visible);
+        assert_eq!(persisted.right.active_panel.as_deref(), Some("TestPanel"));
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.close_panel::<TestPanel>(window, cx);
+        });
+
+        let task = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.flush_serialization(window, cx)
+        });
+        task.await;
+
+        let persisted = cx.update(|_, cx| {
+            let kvp = db::kvp::KeyValueStore::global(cx);
+            persistence::read_default_dock_state(&kvp)
+        });
+        let persisted = persisted.expect("dock state should be persisted after closing panel");
+        assert!(!persisted.right.visible);
+        assert_eq!(persisted.right.active_panel.as_deref(), Some("TestPanel"));
+    }
+
+    #[gpui::test]
     async fn test_pane_zoom_in_out(cx: &mut TestAppContext) {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
@@ -13667,6 +13767,59 @@ mod tests {
                 );
             });
         }
+    }
+
+    #[gpui::test]
+    async fn test_captured_worktree_state_restores_panel_size(cx: &mut gpui::TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.executor());
+
+        let source_project = Project::test(fs.clone(), [], cx).await;
+        let (source_workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(source_project, window, cx));
+
+        source_workspace.update(cx, |workspace, _cx| {
+            workspace.bounds.size.width = px(900.);
+        });
+
+        source_workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Right, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.toggle_dock(DockPosition::Right, window, cx);
+            workspace.resize_right_dock(px(360.), window, cx);
+        });
+
+        let previous_state = source_workspace.update_in(cx, |workspace, window, cx| {
+            workspace.capture_state_for_worktree_switch(window, None, cx)
+        });
+
+        let target_project = Project::test(fs.clone(), [], cx).await;
+        let (target_workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(target_project, window, cx));
+
+        target_workspace.update(cx, |workspace, _cx| {
+            workspace.bounds.size.width = px(900.);
+        });
+
+        target_workspace.update_in(cx, |workspace, window, cx| {
+            let panel = cx.new(|cx| TestPanel::new(DockPosition::Right, 100, cx));
+            workspace.add_panel(panel, window, cx);
+            workspace.restore_panel_size_states(previous_state.panel_size_states, window, cx);
+        });
+
+        let restored_size = target_workspace.read_with(cx, |workspace, cx| {
+            let right_dock = workspace.right_dock().read(cx);
+            right_dock
+                .panel::<TestPanel>()
+                .and_then(|panel| right_dock.stored_panel_size_state(&panel))
+                .and_then(|size_state| size_state.size)
+        });
+
+        assert_eq!(
+            restored_size,
+            Some(px(360.)),
+            "captured worktree state should carry resized panel width to the target workspace"
+        );
     }
 
     #[gpui::test]

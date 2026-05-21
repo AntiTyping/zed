@@ -999,6 +999,25 @@
     // Default: 72
     "commit_title_max_length": 72,
   },
+  "worktree_panel": {
+    // Whether to show the worktree panel button in the status bar.
+    "button": true,
+    // Where to dock the worktree panel. Can be 'left' or 'right'.
+    "dock": "right",
+    // Default width of the worktree panel.
+    "default_width": 280,
+    // Whether the worktree panel should open on startup.
+    //
+    // Default: false
+    "starts_open": false,
+    "scrollbar": {
+      // When to show the scrollbar in the worktree panel.
+      //
+      // Choices: always, auto, never, system
+      // Default: inherits editor scrollbar settings
+      // "show": null
+    },
+  },
   "message_editor": {
     // Whether to automatically replace emoji shortcodes with emoji characters.
     // For example: typing `:wave:` gets replaced with `👋`.

@@ -695,6 +695,11 @@ impl Dock {
                             this.set_open(true, window, cx);
                             this.activate_panel(ix, window, cx);
                             window.focus(&panel.read(cx).focus_handle(cx), cx);
+                            workspace
+                                .update(cx, |workspace, cx| {
+                                    workspace.serialize_workspace(window, cx);
+                                })
+                                .ok();
                         }
                     }
                     PanelEvent::Close => {
@@ -703,6 +708,11 @@ impl Dock {
                             .is_some_and(|p| p.panel_id() == Entity::entity_id(panel))
                         {
                             this.set_open(false, window, cx);
+                            workspace
+                                .update(cx, |workspace, cx| {
+                                    workspace.serialize_workspace(window, cx);
+                                })
+                                .ok();
                         }
                     }
                 },
@@ -889,6 +899,13 @@ impl Dock {
             .map(|entry| entry.size_state)
     }
 
+    pub fn panel_size_states(&self) -> Vec<(&'static str, PanelSizeState)> {
+        self.panel_entries
+            .iter()
+            .map(|entry| (entry.panel.panel_key(), entry.size_state))
+            .collect()
+    }
+
     pub fn stored_active_panel_size(&self, window: &Window, cx: &App) -> Option<Pixels> {
         if self.is_open {
             self.active_panel_entry().map(|entry| {
@@ -919,6 +936,27 @@ impl Dock {
         } else {
             false
         }
+    }
+
+    pub fn set_panel_size_state_for_key(
+        &mut self,
+        panel_key: &str,
+        size_state: PanelSizeState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(entry) = self
+            .panel_entries
+            .iter_mut()
+            .find(|entry| entry.panel.panel_key() == panel_key)
+        else {
+            return false;
+        };
+
+        entry.size_state = size_state;
+        entry.panel.size_state_changed(window, cx);
+        cx.notify();
+        true
     }
 
     pub fn toggle_panel_flexible_size(
