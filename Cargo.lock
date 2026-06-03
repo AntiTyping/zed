@@ -6197,6 +6197,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "factory_panel"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gpui",
+ "project",
+ "ui",
+ "util",
+ "workspace",
+ "worktree",
+]
+
+[[package]]
 name = "failspot"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -22503,6 +22516,7 @@ dependencies = [
  "extension",
  "extension_host",
  "extensions_ui",
+ "factory_panel",
  "feature_flags",
  "feedback",
  "file_finder",
