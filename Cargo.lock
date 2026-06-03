@@ -22516,6 +22516,7 @@ dependencies = [
  "extension",
  "extension_host",
  "extensions_ui",
+ "factory_panel",
  "feature_flags",
  "feedback",
  "file_finder",
